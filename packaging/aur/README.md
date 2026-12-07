@@ -8,7 +8,7 @@ Both PKGBUILDs are validated with `makepkg` on a clean build.
 git clone ssh://aur@aur.archlinux.org/ffind-rs.git
 cp packaging/aur/ffind-rs/PKGBUILD ffind-rs/
 cp packaging/aur/ffind-rs/.SRCINFO ffind-rs/  # generate first with makepkg --printsrcinfo > .SRCINFO
-cd ffind-rs && git add -A && git commit -m "Initial import: ffind-rs 0.2.0" && git push
+cd ffind-rs && git add -A && git commit -m "Initial import: ffind-rs 0.4.0" && git push
 ```
 
 Repeat for `ffind-rs-bin`. The `-bin` package points at the GitHub Release
