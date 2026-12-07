@@ -10,6 +10,8 @@ pub struct CommandExecutor {
     has_placeholder: bool,
 }
 
+const MAX_BATCH_BYTES: usize = 128 * 1024;
+
 fn contains_placeholder(arg: &str) -> bool {
     arg.contains("{}") || arg.contains("{/}") || arg.contains("{//}") || arg.contains("{/.}")
 }
@@ -97,6 +99,46 @@ impl CommandExecutor {
         args
     }
 
+    fn fixed_arg_bytes(&self) -> usize {
+        self.template
+            .iter()
+            .filter(|arg| !contains_placeholder(arg))
+            .map(|arg| arg.len() + 1)
+            .sum()
+    }
+
+    fn path_arg_bytes(&self, path: &Path) -> usize {
+        if self.has_placeholder {
+            self.template
+                .iter()
+                .filter(|arg| contains_placeholder(arg))
+                .map(|arg| expand_placeholders(arg, path).len() + 1)
+                .sum()
+        } else {
+            path.as_os_str().len() + 1
+        }
+    }
+
+    fn batch_ranges(&self, paths: &[PathBuf], budget: usize) -> Vec<std::ops::Range<usize>> {
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        while start < paths.len() {
+            let mut end = start;
+            let mut bytes = self.fixed_arg_bytes();
+            while end < paths.len() {
+                let next = self.path_arg_bytes(&paths[end]);
+                if end > start && bytes + next > budget {
+                    break;
+                }
+                bytes += next;
+                end += 1;
+            }
+            ranges.push(start..end);
+            start = end;
+        }
+        ranges
+    }
+
     pub fn execute(&self, path: &Path) -> Result<()> {
         if self.template.is_empty() {
             return Ok(());
@@ -122,16 +164,18 @@ impl CommandExecutor {
             return Ok(());
         }
 
-        let args = self.build_batch_args(paths);
-        let status = Command::new(&args[0])
-            .args(&args[1..])
-            .status()
-            .with_context(|| {
-                format!("failed to execute command '{}'", args[0].to_string_lossy())
-            })?;
+        for range in self.batch_ranges(paths, MAX_BATCH_BYTES) {
+            let args = self.build_batch_args(&paths[range]);
+            let status = Command::new(&args[0])
+                .args(&args[1..])
+                .status()
+                .with_context(|| {
+                    format!("failed to execute command '{}'", args[0].to_string_lossy())
+                })?;
 
-        if !status.success() {
-            anyhow::bail!("command exited with status: {status}");
+            if !status.success() {
+                anyhow::bail!("command exited with status: {status}");
+            }
         }
 
         Ok(())
@@ -236,5 +280,49 @@ mod tests {
         let executor = CommandExecutor::new(vec!["true".to_string(), "{}".to_string()]);
         let paths = vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")];
         assert!(executor.execute_batch(&paths).is_ok());
+    }
+
+    #[test]
+    fn test_batch_ranges_split_large_inputs() {
+        let executor = CommandExecutor::new(vec!["echo".to_string(), "{}".to_string()]);
+        let paths: Vec<PathBuf> = (0..10)
+            .map(|i| PathBuf::from(format!("path-{i:02}")))
+            .collect();
+
+        let ranges = executor.batch_ranges(&paths, 30);
+        assert!(ranges.len() > 1);
+        assert_eq!(ranges.first().unwrap().start, 0);
+        assert_eq!(ranges.last().unwrap().end, paths.len());
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+    }
+
+    #[test]
+    fn test_batch_ranges_keep_progress_for_oversized_path() {
+        let executor = CommandExecutor::new(vec!["echo".to_string(), "{}".to_string()]);
+        let paths = vec![PathBuf::from("x".repeat(64)), PathBuf::from("small")];
+
+        let ranges = executor.batch_ranges(&paths, 8);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0], 0..1);
+        assert_eq!(ranges[1], 1..2);
+    }
+
+    #[test]
+    fn test_batch_ranges_cover_all_paths_with_default_budget() {
+        let executor = CommandExecutor::new(vec!["echo".to_string(), "{/}".to_string()]);
+        let paths: Vec<PathBuf> = (0..500)
+            .map(|i| PathBuf::from(format!("dir/f{i}.txt")))
+            .collect();
+
+        let ranges = executor.batch_ranges(&paths, MAX_BATCH_BYTES);
+        let mut next = 0;
+        for range in ranges {
+            assert_eq!(range.start, next);
+            assert!(range.end > range.start);
+            next = range.end;
+        }
+        assert_eq!(next, paths.len());
     }
 }

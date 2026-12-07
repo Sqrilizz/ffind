@@ -7,6 +7,10 @@ use crate::matcher::RawType;
 
 const DIRENT_BUF_SIZE: usize = 65536;
 const NAME_OFFSET: usize = 19;
+const _: () = assert!(
+    std::mem::offset_of!(libc::dirent64, d_name) == NAME_OFFSET,
+    "linux_dirent64 layout changed: d_name is no longer at offset 19"
+);
 
 pub struct DirEntryView<'a> {
     pub name: &'a [u8],
@@ -44,7 +48,14 @@ impl DirectoryReader {
         }
 
         if fd < 0 {
-            return Err(std::io::Error::last_os_error()).context("failed to open directory");
+            let error = std::io::Error::last_os_error();
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT) | Some(libc::ENOTDIR)
+            ) {
+                return Ok(());
+            }
+            return Err(error).context("failed to open directory");
         }
 
         struct FdGuard(libc::c_int);

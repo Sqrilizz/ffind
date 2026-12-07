@@ -13,11 +13,11 @@ Designed as a fast, modern alternative to `find` with work-stealing concurrency,
 
 - **Work-Stealing Concurrency:** Parallel directory traversal powered by `crossbeam-deque` and thread pools scaled to CPU cores (configurable with `-j, --threads`).
 - **Direct Syscalls:** Uses Linux `getdents64` directly instead of libc `readdir` wrappers; lazy `statx` calls only when metadata filters or long listings are requested.
-- **Hierarchical .gitignore & Smart Defaults:** Automatically respects root and nested `.gitignore` files, while ignoring VCS folders (`.git`, `.hg`, `.svn`), dependency and cache trees (`node_modules`, `target`, `.cargo`, `.gradle`, `.cache`, `__pycache__`), and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`) unless `--no-ignore` is passed.
+- **Hierarchical .gitignore & Smart Defaults:** Automatically respects root and nested `.gitignore` files, while ignoring VCS folders (`.git`, `.hg`, `.svn`), dependency and cache trees (`node_modules`, `target`, `.cargo`, `.gradle`, `.cache`, `__pycache__`), and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`) unless `--no-ignore` is passed. `--no-smart-ignore` disables only the built-in name list and keeps `.gitignore` handling.
 - **Cycle-Safe Symlink Following:** Follow symbolic links (`-L, --follow`) with lock-free ancestor cycle detection, preventing infinite directory recursion.
 - **Absolute Paths & JSON Streaming:** Output absolute paths (`-a, --absolute-path`) and streaming JSON objects (`--json`) for automated pipelines and AI agent workflows.
-- **Zero-Allocation Fuzzy Engine:** $O(N)$ greedy subsequence matching with word boundary bonuses and consecutive match weighting (`-z`, `--fuzzy`), sorted by relevance score by default. The hot path stays on stack buffers; only names containing non-ASCII bytes allocate for a Unicode-correct lowercase fold.
-- **Fast Extension Filtering:** Match single or multiple file extensions (`-e, --extension rs,toml`) case-insensitively, without extra heap allocations for ASCII names.
+- **Zero-Allocation Fuzzy Engine:** $O(N)$ greedy subsequence matching with word boundary bonuses and consecutive match weighting (`-z`, `--fuzzy`), sorted by relevance score by default. For ASCII names the hot path stays on stack buffers; names with non-ASCII bytes allocate one lowercase copy for Unicode-correct folding.
+- **Fast Extension Filtering:** Match single or multiple file extensions (`-e, --extension rs,toml`) case-insensitively, without allocating for names that are already lowercase.
 - **Flexible Pattern Matching:** Substring, exact match (`-x`), globs (`-g`), regular expressions (`-r`), and file content inspection (`-C`).
 - **Metadata Filters:** Filter by file size (`--size`), modification age (`--changed`), owner (`--owner`), empty files/directories (`--empty`), entry type (`-t`), and depth bounds (`--min-depth`, `--max-depth`).
 - **Pipeline-Safe Summary:** `--summary` aggregates counts, total size, largest file, and average size to `stderr`, keeping `stdout` clean for pipelines.
@@ -157,7 +157,7 @@ The `-x/--exact`, `-g/--glob`, `-r/--regex`, and `-z/--fuzzy` modes are mutually
 |------|-------------|---------|
 | `-t, --type <f\|d\|l>` | Entry type (`f` file, `d` directory, `l` symlink) | `ffind -t f` |
 | `-L, --follow` | Follow symbolic links to directories (with cycle prevention) | `ffind -L` |
-| `--size <SIZE>` | Filter by size (`+10M`, `-500k`, `1G`) | `ffind --size +10M` |
+| `--size <SIZE>` | Filter by size (`+10M`, `-500k`, `1G`). Only regular files match: directories and symlinks are excluded | `ffind --size +10M` |
 | `--changed <DURATION>` | Filter by modification time (`-24h`, `-7d`, `+30m`, `-1M`) | `ffind --changed -2h` |
 | `--newer-than <AGE\|DATE>` | Modified after an age (`2h`, `10m`, `3d`, plain seconds) or an absolute date (`2026-11-01`, `2026-11-01T15:30`) | `ffind --newer-than 1d` |
 | `--older-than <AGE\|DATE>` | Modified before an age or an absolute date (local time) | `ffind --older-than 2026-01-01` |
@@ -165,11 +165,12 @@ The `-x/--exact`, `-g/--glob`, `-r/--regex`, and `-z/--fuzzy` modes are mutually
 | `--hash` | Compute CRC32 of matched files, `--json` required (adds `crc32` and `size`; files above `--hash-max-size` are skipped) | `ffind --hash --json` |
 | `--hash-max-size <SIZE>` | Skip hashing for files larger than `SIZE` (`512M`, `2G`); default `1G` | `ffind --hash --hash-max-size 100M --json` |
 | `--empty` | Match empty files (size 0) and empty directories | `ffind --empty` |
-| `-E, --exclude <PATTERN>` | Exclude entries matching substring/name | `ffind -E tests` |
+| `-E, --exclude <PATTERN>` | Exclude entries whose **name** contains the substring (case-sensitive; path separators are not supported) | `ffind -E tests` |
 | `--min-depth <NUM>` | Minimum depth of matched entries (start point is depth 0) | `ffind --min-depth 2` |
 | `-m, --max-depth <NUM>` | Maximum depth of matched entries (start point is depth 0, like `find -maxdepth`) | `ffind -m 2` |
 | `-H, --hidden` | Include hidden files and directories | `ffind -H` |
-| `--no-ignore` | Do not skip ignored directories or `.gitignore` entries | `ffind --no-ignore` |
+| `--no-ignore` | Do not skip ignored directories or `.gitignore` entries |
+| `--no-smart-ignore` | Do not apply the built-in smart ignore list (`node_modules`, `target`, …); `.gitignore` files are still honored | `ffind --no-smart-ignore` |
 | `--one-file-system` | Do not cross filesystem boundaries (`xdev`) | `ffind --one-file-system /` |
 
 ### Output & Formatting
@@ -182,15 +183,15 @@ The `-x/--exact`, `-g/--glob`, `-r/--regex`, and `-z/--fuzzy` modes are mutually
 | `--summary` | Print summary statistics to `stderr` (count, total size, largest, average) |
 | `--lines` | Count newlines of matched files (streamed in fixed 64 KiB chunks; binary files detected by NUL in the first chunk report 0); enables `--sort lines` and adds total lines to `--summary` |
 | `--sort <size\|mtime\|name\|lines\|score>` | Sort collected results (score sorts by fuzzy relevance) |
-| `-R, --reverse` | Reverse sorting order |
-| `--limit <NUM>` | Limit number of results. Stops traversal early in streaming mode; with `--sort`, `--exec-batch` or `--tree` the tree is walked fully and results are cut after sorting/collection. `-z/--fuzzy` implies score sorting, so it also collects |
+| `-R, --reverse` | Reverse sorting order (requires `--sort`; implied by `-z`) |
+| `--limit <NUM>` | Limit number of results. Stops traversal early in streaming mode, so the selected matches are not deterministic unless `--sort` is used; with `--sort`, `--exec-batch` or `--tree` the tree is walked fully and results are cut after sorting/collection. `-z/--fuzzy` implies score sorting, so it also collects |
 | `-j, --threads <NUM>` | Set number of worker threads (default: available CPU cores; valid range 1-1024) |
 | `-0, --print0` | Delimit results with a null byte (for `xargs -0`) |
 | `--color <auto\|always\|never>` | Control colored output (`auto` colors only on a TTY and when `NO_COLOR` is unset) |
 | `--tree` | Print matches as a minimal Unicode tree (mutually exclusive with `--json`, `-l`, `-0`, `-X`, `--exec-batch`). Collects all matches in memory like `--sort`, so streaming is disabled |
 | `--time` | Measure execution time and matched count (outputs to `stderr`) |
 | `-X, --exec <CMD>...` | Execute command for each match individually (placeholders: `{}` full path, `{/}` file name, `{//}` parent dir, `{/.}` file stem). Conflicting output flags: `--json`, `-l`, `-0`, `--lines` |
-| `--exec-batch <CMD>...` | Execute command once with all matching paths as arguments (append paths if no placeholder given). Conflicting output flags: `--json`, `-l`, `-0`, `--lines` |
+| `--exec-batch <CMD>...` | Execute command once with all matching paths as arguments (append paths if no placeholder given). Very large result sets are split into several invocations to stay below the OS argument limit. Conflicting output flags: `--json`, `-l`, `-0`, `--lines` |
 | `--generate-completions <SHELL>` | Output completion script (`bash`, `zsh`, `fish`, etc.) |
 
 ## Examples
@@ -309,7 +310,7 @@ justunnyproject/
 
 ### Batch Command Execution
 ```bash
-# Run rustfmt on all Rust files at once (single process invocation)
+# Run rustfmt on all Rust files in one batch
 ffind -e rs --exec-batch rustfmt
 
 # Individual process execution with placeholders
@@ -340,10 +341,10 @@ trees.
 ## Architecture
 
 1. **Kernel-Level Directory Traversal:** `ffind` bypasses the standard library's `fs::read_dir` to read raw directory entries using `libc::syscall(SYS_getdents64, ...)`. This avoids multiple allocations per directory entry.
-2. **Lazy Statx:** File attributes (size, mode, mtime, uid) are queried through `statx(2)` with minimal mask flags, and only when `--long`, `--sort`, `--size`, `--changed`, `--owner`, `--empty`, `--json`, or `--summary` are active.
+2. **Lazy Statx:** File attributes (size, mode, mtime, uid) are queried through `statx(2)` with minimal mask flags, and only when `--long`, `--tree`, `--size`, `--changed`, `--owner`, `--empty`, `--json`, `--summary`, or a size/mtime sort requires them.
 3. **Lock-Free Work Stealing:** Traversal workers maintain individual deques (`crossbeam-deque`). Threads steal tasks when idle, ensuring uniform core saturation across unbalanced directory structures.
 4. **Hierarchical Ignore Stack:** When traversing subdirectories, nested `.gitignore` rules are evaluated in thread-safe, stack-propagated structures without locks.
-5. **Zero-Allocation Hot Path:** Subsequence fuzzy search and case-insensitive string matching operate strictly on stack buffers with SIMD acceleration (`memchr`), completely eliminating per-entry heap allocations in matcher loops.
+5. **Allocation-Aware Hot Path:** Subsequence fuzzy search runs on stack buffers for ASCII names; case-insensitive substring matching copies a name only when it is not already lowercase (or contains non-ASCII bytes that need Unicode folding). `memchr` supplies the SIMD search.
 6. **Ancestor Cycle Detection:** Symbolic link following tracks active branch directory inodes, enabling full traversal while preventing infinite loops without global lock contention.
 
 ## License

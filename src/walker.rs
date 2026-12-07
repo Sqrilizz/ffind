@@ -43,7 +43,7 @@ pub struct WalkContext {
     pub size_filter: Option<SizeFilter>,
     pub time_filter: Option<TimeFilter>,
     pub owners: Option<Arc<Vec<u32>>>,
-    pub exclude: Arc<Vec<String>>,
+    pub exclude: Arc<Vec<Vec<u8>>>,
     pub root_dev: Option<u64>,
     pub executor: Option<Arc<CommandExecutor>>,
     pub exec_failures: Arc<Mutex<Option<anyhow::Error>>>,
@@ -242,7 +242,7 @@ impl EntryEvaluator {
                     uid = Some(file_meta.uid);
 
                     if let Some(sf) = self.filters.size_filter
-                        && !sf.matches(size)
+                        && (raw_type != RawType::File || !sf.matches(size))
                     {
                         matches_all = false;
                     }
@@ -591,6 +591,7 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
         let filters = filters.clone();
         let hidden = cli.hidden;
         let no_ignore = cli.no_ignore;
+        let no_smart_ignore = cli.no_smart_ignore;
         let max_depth = cli.max_depth;
 
         let thread_stealers: Vec<Stealer<DirTask>> = stealers
@@ -678,17 +679,20 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
                                 return Ok(());
                             }
 
-                            if !no_ignore && is_directory && is_smart_ignored(entry.name) {
+                            if !no_ignore
+                                && !no_smart_ignore
+                                && is_directory
+                                && is_smart_ignored(entry.name)
+                            {
                                 return Ok(());
                             }
 
-                            if !exclude.is_empty() {
-                                let entry_name_str = String::from_utf8_lossy(entry.name);
-                                for ex in exclude.iter() {
-                                    if entry_name_str.contains(ex.as_str()) {
-                                        return Ok(());
-                                    }
-                                }
+                            if !exclude.is_empty()
+                                && exclude.iter().any(|pattern| {
+                                    memchr::memmem::find(entry.name, pattern).is_some()
+                                })
+                            {
+                                return Ok(());
                             }
 
                             let match_score = matcher.matches(entry.name, effective_raw_type);

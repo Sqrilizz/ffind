@@ -394,6 +394,23 @@ fn test_exec_batch_single_invocation() {
 }
 
 #[test]
+fn test_exec_batch_splits_large_argument_blocks() {
+    let dir = TempTestDir::new("exec_batch_split");
+    let long_name = "x".repeat(96);
+    for index in 0..2000 {
+        dir.create_file(&format!("{long_name}_{index:04}.txt"), b"x");
+    }
+
+    let (stdout, _, success) = run_ffind(&["txt", "--exec-batch", "echo"], &dir.path);
+    assert!(success);
+    let invocations = stdout.lines().filter(|line| !line.is_empty()).count();
+    assert!(
+        invocations > 1,
+        "a large batch must be split into several invocations, got {invocations}"
+    );
+}
+
+#[test]
 fn test_sort_lines_descending() {
     let dir = TempTestDir::new("sort_lines");
     dir.create_file("one.txt", b"a\n");
@@ -996,6 +1013,75 @@ fn test_json_survives_closed_stdout() {
 }
 
 #[test]
+fn test_blocked_stdout_does_not_deadlock_when_pipe_fills() {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let dir = TempTestDir::new("blocked_stdout_deadlock");
+    for index in 0..12000 {
+        dir.create_file(&format!("match_{index:05}.txt"), b"x");
+    }
+
+    let mut fds = [0i32; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    let read_end = unsafe { File::from_raw_fd(fds[0]) };
+    let write_end = unsafe { File::from_raw_fd(fds[1]) };
+    let capacity = unsafe { libc::fcntl(read_end.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ffind"));
+    command
+        .args(["--json", "txt"])
+        .current_dir(&dir.path)
+        .stdout(Stdio::from(write_end))
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().expect("failed to spawn ffind");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            child.try_wait().expect("wait failed").is_none(),
+            "ffind exited before it could block on stdout"
+        );
+        let mut available: libc::c_int = 0;
+        unsafe {
+            libc::ioctl(read_end.as_raw_fd(), libc::FIONREAD, &mut available);
+        }
+        if available as usize >= capacity {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ffind never filled the stdout pipe"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    drop(read_end);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().expect("wait failed") {
+            assert!(status.success(), "ffind failed: {status}");
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("ffind deadlocked after stdout was closed");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn test_completions_survive_closed_stdout() {
     let dir = TempTestDir::new("completions_closed_stdout");
 
@@ -1119,4 +1205,87 @@ fn test_virtual_filesystems_skipped_when_cwd_is_root() {
             "{name} must be skipped when the start point is the filesystem root: {stdout}"
         );
     }
+}
+
+#[test]
+fn test_no_smart_ignore_keeps_gitignore_support() {
+    let dir = TempTestDir::new("no_smart_ignore");
+    dir.create_file("visible.txt", b"v");
+    dir.create_file("target/artifact.txt", b"a");
+    dir.create_file("ignored.txt", b"i");
+    dir.create_file(".gitignore", b"ignored.txt\n");
+
+    let (stdout, _, success) = run_ffind(&["txt"], &dir.path);
+    assert!(success);
+    assert!(!stdout.contains("target/artifact.txt"));
+    assert!(!stdout.contains("ignored.txt"));
+
+    let (stdout_no_smart, _, success_no_smart) =
+        run_ffind(&["--no-smart-ignore", "txt"], &dir.path);
+    assert!(success_no_smart);
+    assert!(stdout_no_smart.contains("target/artifact.txt"));
+    assert!(
+        !stdout_no_smart.contains("ignored.txt"),
+        ".gitignore must still apply with --no-smart-ignore"
+    );
+}
+
+#[test]
+fn test_size_filter_only_matches_regular_files() {
+    let dir = TempTestDir::new("size_files_only");
+    dir.create_file("small.txt", &[b'x'; 10]);
+    dir.create_dir("a_directory");
+
+    let (stdout, _, success) = run_ffind(&["--size", "-1K", ""], &dir.path);
+    assert!(success);
+    assert!(stdout.contains("small.txt"));
+    assert!(
+        !stdout.contains("a_directory"),
+        "directories must not satisfy --size: {stdout}"
+    );
+}
+
+#[test]
+fn test_empty_exclude_is_rejected() {
+    let dir = TempTestDir::new("empty_exclude");
+
+    let (_, stderr, success) = run_ffind(&["-E", "", ""], &dir.path);
+    assert!(!success);
+    assert!(!stderr.is_empty());
+}
+
+#[test]
+fn test_empty_owner_is_rejected() {
+    let dir = TempTestDir::new("empty_owner");
+
+    let (_, stderr, success) = run_ffind(&["--owner", ","], &dir.path);
+    assert!(!success);
+    assert!(stderr.contains("--owner"));
+}
+
+#[test]
+fn test_reverse_requires_sort() {
+    let dir = TempTestDir::new("reverse_requires_sort");
+
+    let (_, stderr, success) = run_ffind(&["-R", ""], &dir.path);
+    assert!(!success);
+    assert!(stderr.contains("--reverse"));
+}
+
+#[test]
+fn test_depths_out_of_order_are_rejected() {
+    let dir = TempTestDir::new("depth_order");
+
+    let (_, stderr, success) = run_ffind(&["--min-depth", "3", "--max-depth", "1"], &dir.path);
+    assert!(!success);
+    assert!(stderr.contains("--min-depth"));
+}
+
+#[test]
+fn test_long_and_json_conflict() {
+    let dir = TempTestDir::new("long_json_conflict");
+
+    let (_, stderr, success) = run_ffind(&["-l", "--json", ""], &dir.path);
+    assert!(!success);
+    assert!(stderr.contains("--json"));
 }

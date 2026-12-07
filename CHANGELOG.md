@@ -6,8 +6,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--no-smart-ignore` disables the built-in ignore list (`node_modules`,
+  `target`, `.cargo`, …) while still honoring `.gitignore` files.
+- `--exec-batch` splits very large result sets into several invocations instead
+  of failing with `E2BIG` when the argument block exceeds `ARG_MAX`.
+- A compile-time assertion pins the `linux_dirent64` `d_name` offset used by the
+  raw `getdents64` reader, so an ABI layout change fails the build instead of
+  corrupting names at runtime.
+
+### Changed
+
+- **(breaking)** `--size` now matches regular files only; directories and
+  symlinks no longer satisfy the filter with their inode or link-string size.
+- `--sort name` and `--sort score` no longer query `statx` for every match.
+  `--tree` now does, so executable files are colored correctly.
+
 ### Fixed
 
+- Streaming output no longer deadlocks when stdout is closed or `--limit` is
+  reached while more than the channel capacity (4096) of matches is queued.
+- Empty filter values are rejected instead of silently changing the result:
+  `-E ""` no longer excludes every entry and `--owner ","` is an error.
+- `--reverse` without `--sort` (or `-z`) and `--min-depth` greater than
+  `--max-depth` are rejected with a clear error instead of doing nothing.
+- `-l/--long` and `--json` are mutually exclusive instead of silently letting
+  JSON win.
+- Directories that disappear between listing and opening (`ENOENT`,
+  `ENOTDIR`) are skipped as a normal race instead of aborting the walk.
+- `--exclude` matches raw name bytes without a per-entry `String` allocation,
+  so patterns are compared byte-for-byte instead of against replacement
+  characters produced by lossy UTF-8 conversion.
 - `--tree` no longer prints a trailing slash for a file start point, and shows
   unnamed start points (`/`, `..`) verbatim instead of collapsing them to `.`.
 - A closed stdout (`ffind ... | head`) is treated as a normal early exit for

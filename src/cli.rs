@@ -83,7 +83,12 @@ pub struct Cli {
     #[arg(long = "empty")]
     pub empty: bool,
 
-    #[arg(short = 'E', long = "exclude", value_name = "PATTERN")]
+    #[arg(
+        short = 'E',
+        long = "exclude",
+        value_name = "PATTERN",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
     pub exclude: Vec<String>,
 
     #[arg(long = "one-file-system", alias = "xdev")]
@@ -92,10 +97,13 @@ pub struct Cli {
     #[arg(long = "no-ignore")]
     pub no_ignore: bool,
 
+    #[arg(long = "no-smart-ignore")]
+    pub no_smart_ignore: bool,
+
     #[arg(long = "color", value_enum, default_value = "auto")]
     pub color: ColorMode,
 
-    #[arg(short = 'l', long = "long")]
+    #[arg(short = 'l', long = "long", conflicts_with = "json")]
     pub long: bool,
 
     #[arg(short = 'z', long = "fuzzy")]

@@ -451,6 +451,7 @@ mod tests {
             exclude: Vec::new(),
             one_file_system: false,
             no_ignore: false,
+            no_smart_ignore: false,
             color: ColorMode::Never,
             long: false,
             fuzzy: false,

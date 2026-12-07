@@ -53,7 +53,7 @@ fn resolve_owner(specs: &[String]) -> Result<Option<Arc<Vec<u32>>>> {
     for spec in specs {
         let part = spec.trim();
         if part.is_empty() {
-            continue;
+            bail!("--owner requires a user name or numeric UID");
         }
         if let Ok(uid) = part.parse::<u32>() {
             uids.push(uid);
@@ -80,6 +80,16 @@ fn main() -> Result<()> {
         && (threads == 0 || threads > MAX_THREADS)
     {
         bail!("--threads must be between 1 and {MAX_THREADS}");
+    }
+
+    if cli.reverse && cli.sort.is_none() {
+        bail!("--reverse requires --sort (or -z, which implies score sorting)");
+    }
+
+    if let (Some(min), Some(max)) = (cli.min_depth, cli.max_depth)
+        && min > max
+    {
+        bail!("--min-depth ({min}) cannot be greater than --max-depth ({max})");
     }
 
     if let Some(shell) = cli.generate_completions {
@@ -136,7 +146,12 @@ fn main() -> Result<()> {
         .exec
         .clone()
         .map(|cmd| Arc::new(CommandExecutor::new(cmd)));
-    let exclude = Arc::new(cli.exclude.clone());
+    let exclude: Arc<Vec<Vec<u8>>> = Arc::new(
+        cli.exclude
+            .iter()
+            .map(|pattern| pattern.as_bytes().to_vec())
+            .collect(),
+    );
 
     let (sender, receiver) = bounded(4096);
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -152,11 +167,14 @@ fn main() -> Result<()> {
     };
 
     let needs_stat = cli.long
-        || cli.sort.is_some()
+        || cli
+            .sort
+            .is_some_and(|sort| matches!(sort, SortBy::Size | SortBy::Mtime))
         || cli.summary
         || cli.empty
         || cli.json
         || cli.hash
+        || cli.tree
         || !cli.owner.is_empty();
     let needs_lines = cli.lines || cli.sort == Some(SortBy::Lines);
 
@@ -197,7 +215,14 @@ fn main() -> Result<()> {
         follow: cli.follow,
     };
 
-    let printer_handle = if !needs_collection {
+    let (printer_handle, collector_handle) = if needs_collection {
+        (
+            None,
+            Some(thread::spawn(move || -> Vec<MatchRecord> {
+                receiver.into_iter().collect()
+            })),
+        )
+    } else {
         let print_config = PrintConfig {
             long: cli.long,
             json: cli.json,
@@ -206,22 +231,15 @@ fn main() -> Result<()> {
             summary: cli.summary,
             lines: needs_lines,
         };
-        Some(PrinterHandle::new(
-            receiver.clone(),
-            Arc::clone(&stop_flag),
-            Arc::clone(&colorizer),
-            print_config,
-        ))
-    } else {
-        None
-    };
-
-    let collector_handle = if needs_collection {
-        Some(thread::spawn(move || -> Vec<MatchRecord> {
-            receiver.into_iter().collect()
-        }))
-    } else {
-        None
+        (
+            Some(PrinterHandle::new(
+                receiver,
+                Arc::clone(&stop_flag),
+                Arc::clone(&colorizer),
+                print_config,
+            )),
+            None,
+        )
     };
 
     let walk_result = walker::walk(&cli, ctx, sender);
@@ -385,7 +403,8 @@ mod tests {
     #[test]
     fn test_resolve_owner_empty() {
         assert!(resolve_owner(&[]).unwrap().is_none());
-        assert!(resolve_owner(&specs(",")).unwrap().unwrap().is_empty());
+        assert!(resolve_owner(&specs(",")).is_err());
+        assert!(resolve_owner(&specs(" ")).is_err());
     }
 
     #[test]
