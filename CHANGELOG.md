@@ -4,7 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- `-p`/`--full-path` matches the pattern against the printed path instead of
+  the base name, while extensions and type filters still use the entry name.
+- `--ignore-file <PATH>` adds gitignore-syntax rules from a file (repeatable);
+  explicit ignore files are still honored with `--no-ignore`.
+- `--hash-algo <crc32|sha256>` selects the hash used by `--hash`. SHA-256
+  emits a 64-character hex `sha256` field instead of `crc32`.
+- `-t`/`--type` now accepts multiple types, either repeated (`-t f -t l`) or
+  comma-separated (`-t f,l`).
+
+### Fixed
+
+- Patterns containing `/` are no longer reinterpreted as the search root when
+  an explicit path is supplied, so `ffind -p "src/main" .` works as expected.
 
 ## [0.4.0] - 2026-12-07
 

@@ -1,5 +1,5 @@
 use clap::{ArgGroup, Parser, ValueEnum};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::color::ColorMode;
 
@@ -22,6 +22,12 @@ pub enum SortBy {
     Score,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
+pub enum HashAlgorithm {
+    Crc32,
+    Sha256,
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "ffind",
@@ -37,11 +43,11 @@ pub struct Cli {
     #[arg(value_name = "PATTERN")]
     pub pattern: Option<String>,
 
-    #[arg(value_name = "PATH", default_value = ".")]
-    pub path: PathBuf,
+    #[arg(value_name = "PATH")]
+    pub path: Option<PathBuf>,
 
-    #[arg(short = 't', long = "type", value_name = "TYPE")]
-    pub entry_type: Option<EntryType>,
+    #[arg(short = 't', long = "type", value_name = "TYPE", value_delimiter = ',')]
+    pub entry_type: Vec<EntryType>,
 
     #[arg(short = 'e', long = "extension", value_name = "EXT")]
     pub extension: Vec<String>,
@@ -74,6 +80,9 @@ pub struct Cli {
     #[arg(long = "hash", requires = "json")]
     pub hash: bool,
 
+    #[arg(long = "hash-algo", value_enum, value_name = "ALGO")]
+    pub hash_algo: Option<HashAlgorithm>,
+
     #[arg(long = "owner", value_name = "USER", value_delimiter = ',')]
     pub owner: Vec<String>,
 
@@ -99,6 +108,9 @@ pub struct Cli {
 
     #[arg(long = "no-smart-ignore")]
     pub no_smart_ignore: bool,
+
+    #[arg(long = "ignore-file", value_name = "PATH")]
+    pub ignore_file: Vec<PathBuf>,
 
     #[arg(long = "color", value_enum, default_value = "auto")]
     pub color: ColorMode,
@@ -138,6 +150,9 @@ pub struct Cli {
 
     #[arg(short = 'H', long = "hidden")]
     pub hidden: bool,
+
+    #[arg(short = 'p', long = "full-path")]
+    pub full_path: bool,
 
     #[arg(short = 'a', long = "absolute-path")]
     pub absolute_path: bool,
@@ -197,17 +212,22 @@ impl Cli {
         // A bare word is always the pattern, even if a directory with that
         // name exists. Paths are explicit: `.`, `..`, `/`, or anything with a
         // separator. This keeps behavior stable across repositories.
-        if self.path == Path::new(".")
-            && let Some(p) = &self.pattern
-            && (p == "." || p == ".." || p == "/" || p.contains('/'))
-        {
-            self.path = PathBuf::from(p);
-            self.pattern = None;
+        if self.path.is_none() {
+            let pattern_is_path = self
+                .pattern
+                .as_deref()
+                .is_some_and(|p| p == "." || p == ".." || p == "/" || p.contains('/'));
+            if pattern_is_path {
+                self.path = self.pattern.take().map(PathBuf::from);
+            } else {
+                self.path = Some(PathBuf::from("."));
+            }
         }
         if self.absolute_path
-            && let Ok(abs) = std::path::absolute(&self.path)
+            && let Some(path) = &self.path
+            && let Ok(abs) = std::path::absolute(path)
         {
-            self.path = abs;
+            self.path = Some(abs);
         }
         if self.fuzzy && self.sort.is_none() {
             self.sort = Some(SortBy::Score);

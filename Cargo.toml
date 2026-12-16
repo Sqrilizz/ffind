@@ -1,6 +1,6 @@
 [package]
 name = "ffind-rs"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 description = "High-performance, multi-threaded file finder for Linux with gitignore support, fuzzy matching, and JSON streaming"
@@ -28,6 +28,7 @@ memchr = "2.7.4"
 regex = "1.11.1"
 serde = { version = "1.0.218", features = ["derive"] }
 serde_json = "1.0.139"
+sha2 = "0.10.9"
 
 [profile.release]
 opt-level = 3

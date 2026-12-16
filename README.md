@@ -13,13 +13,14 @@ Designed as a fast, modern alternative to `find` with work-stealing concurrency,
 
 - **Work-Stealing Concurrency:** Parallel directory traversal powered by `crossbeam-deque` and thread pools scaled to CPU cores (configurable with `-j, --threads`).
 - **Direct Syscalls:** Uses Linux `getdents64` directly instead of libc `readdir` wrappers; lazy `statx` calls only when metadata filters or long listings are requested.
-- **Hierarchical .gitignore & Smart Defaults:** Automatically respects root and nested `.gitignore` files, while ignoring VCS folders (`.git`, `.hg`, `.svn`), dependency and cache trees (`node_modules`, `target`, `.cargo`, `.gradle`, `.cache`, `__pycache__`), and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`) unless `--no-ignore` is passed. `--no-smart-ignore` disables only the built-in name list and keeps `.gitignore` handling.
+- **Hierarchical .gitignore & Smart Defaults:** Automatically respects root and nested `.gitignore` files plus extra `--ignore-file` rule sets, while ignoring VCS folders (`.git`, `.hg`, `.svn`), dependency and cache trees (`node_modules`, `target`, `.cargo`, `.gradle`, `.cache`, `__pycache__`), and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`) unless `--no-ignore` is passed. `--no-smart-ignore` disables only the built-in name list and keeps `.gitignore` handling.
 - **Cycle-Safe Symlink Following:** Follow symbolic links (`-L, --follow`) with lock-free ancestor cycle detection, preventing infinite directory recursion.
 - **Absolute Paths & JSON Streaming:** Output absolute paths (`-a, --absolute-path`) and streaming JSON objects (`--json`) for automated pipelines and AI agent workflows.
 - **Zero-Allocation Fuzzy Engine:** $O(N)$ greedy subsequence matching with word boundary bonuses and consecutive match weighting (`-z`, `--fuzzy`), sorted by relevance score by default. For ASCII names the hot path stays on stack buffers; names with non-ASCII bytes allocate one lowercase copy for Unicode-correct folding.
 - **Fast Extension Filtering:** Match single or multiple file extensions (`-e, --extension rs,toml`) case-insensitively, without allocating for names that are already lowercase.
-- **Flexible Pattern Matching:** Substring, exact match (`-x`), globs (`-g`), regular expressions (`-r`), and file content inspection (`-C`).
-- **Metadata Filters:** Filter by file size (`--size`), modification age (`--changed`), owner (`--owner`), empty files/directories (`--empty`), entry type (`-t`), and depth bounds (`--min-depth`, `--max-depth`).
+- **Flexible Pattern Matching:** Substring, exact match (`-x`), globs (`-g`), regular expressions (`-r`), full-path matching (`-p, --full-path`), and file content inspection (`-C`).
+- **Metadata Filters:** Filter by file size (`--size`), modification age (`--changed`), owner (`--owner`), empty files/directories (`--empty`), entry types (`-t`, repeatable or comma-separated), and depth bounds (`--min-depth`, `--max-depth`).
+- **Duplicate Hunting Hashes:** Fast CRC32 or strong SHA-256 streaming hashes (`--hash`, `--hash-algo sha256`) with JSON output for duplicate scans.
 - **Pipeline-Safe Summary:** `--summary` aggregates counts, total size, largest file, and average size to `stderr`, keeping `stdout` clean for pipelines.
 - **Execution & Integration:** Single command execution (`-X`), batch command execution (`--exec-batch`), shell completions generator (`--generate-completions`), null-byte delimiter (`-0`), and multi-criteria sorting (`--sort <size|mtime|name|score>`).
 
@@ -58,8 +59,8 @@ hyperfine --warmup 3 'ffind -e h /usr/include' 'fd -e h "" /usr/include' 'find /
 Static and dynamically linked builds for x86_64 Linux are attached to every [GitHub Release](https://github.com/Sqrilizz/ffind/releases/latest):
 
 ```bash
-curl -LO https://github.com/Sqrilizz/ffind/releases/latest/download/ffind-v0.4.0-x86_64-linux-musl.tar.gz
-tar -xzf ffind-v0.4.0-x86_64-linux-musl.tar.gz
+curl -LO https://github.com/Sqrilizz/ffind/releases/latest/download/ffind-v0.5.0-x86_64-linux-musl.tar.gz
+tar -xzf ffind-v0.5.0-x86_64-linux-musl.tar.gz
 install -m 755 ffind-*-x86_64-linux-musl/ffind ~/.local/bin/
 ```
 
@@ -123,6 +124,9 @@ ffind -e rs,toml
 # Output absolute paths
 ffind -a main.rs
 
+# Match against the full path
+ffind -p "src/main" .
+
 # Stream matches as JSON
 ffind --json -m 1
 
@@ -132,7 +136,8 @@ ffind -L target.txt
 
 Positional arguments: a bare word is always the search pattern. To select a
 different search root, pass `.`, `..`, `/`, or any path containing a `/`
-(for example `./src`).
+(for example `./src`). In `--full-path` mode, pass an explicit path such as `.`
+when the pattern itself contains `/`; for example `ffind -p "src/main" .`.
 
 ## Usage & Options
 
@@ -148,6 +153,7 @@ different search root, pass `.`, `..`, `/`, or any path containing a `/`
 | `-g, --glob` | Shell glob pattern | `ffind -g "*.rs"` |
 | `-r, --regex` | Regular expression match | `ffind -r "^[a-z_]+\.rs$"` |
 | `-C, --contains <TEXT>` | Search file contents (SIMD accelerated) | `ffind -C "TODO"` |
+| `-p, --full-path` | Match the pattern against the printed path instead of the base name (extensions still use the base name) | `ffind -p "src/main" .` |
 
 The `-x/--exact`, `-g/--glob`, `-r/--regex`, and `-z/--fuzzy` modes are mutually exclusive.
 
@@ -155,22 +161,24 @@ The `-x/--exact`, `-g/--glob`, `-r/--regex`, and `-z/--fuzzy` modes are mutually
 
 | Flag | Description | Example |
 |------|-------------|---------|
-| `-t, --type <f\|d\|l>` | Entry type (`f` file, `d` directory, `l` symlink) | `ffind -t f` |
+| `-t, --type <f\|d\|l>` | Entry type (`f` file, `d` directory, `l` symlink); repeat or comma-separate for multiple types | `ffind -t f` / `ffind -t f,l` |
 | `-L, --follow` | Follow symbolic links to directories (with cycle prevention) | `ffind -L` |
 | `--size <SIZE>` | Filter by size (`+10M`, `-500k`, `1G`). Only regular files match: directories and symlinks are excluded | `ffind --size +10M` |
 | `--changed <DURATION>` | Filter by modification time (`-24h`, `-7d`, `+30m`, `-1M`) | `ffind --changed -2h` |
 | `--newer-than <AGE\|DATE>` | Modified after an age (`2h`, `10m`, `3d`, plain seconds) or an absolute date (`2026-11-01`, `2026-11-01T15:30`) | `ffind --newer-than 1d` |
 | `--older-than <AGE\|DATE>` | Modified before an age or an absolute date (local time) | `ffind --older-than 2026-01-01` |
 | `--owner <USER>` | Owned by the given user(s): username or numeric UID, comma-separated (`--owner root,1000`). Resolved via the system user database | `ffind --owner $USER` |
-| `--hash` | Compute CRC32 of matched files, `--json` required (adds `crc32` and `size`; files above `--hash-max-size` are skipped) | `ffind --hash --json` |
+| `--hash` | Compute a hash of matched files, `--json` required (adds `crc32` or `sha256` and `size`; files above `--hash-max-size` are skipped) | `ffind --hash --json` |
+| `--hash-algo <crc32\|sha256>` | Hash algorithm for `--hash` (default `crc32`); SHA-256 adds a 64-character hex `sha256` field instead of `crc32` | `ffind --hash --hash-algo sha256 --json` |
 | `--hash-max-size <SIZE>` | Skip hashing for files larger than `SIZE` (`512M`, `2G`); default `1G` | `ffind --hash --hash-max-size 100M --json` |
 | `--empty` | Match empty files (size 0) and empty directories | `ffind --empty` |
 | `-E, --exclude <PATTERN>` | Exclude entries whose **name** contains the substring (case-sensitive; path separators are not supported) | `ffind -E tests` |
 | `--min-depth <NUM>` | Minimum depth of matched entries (start point is depth 0) | `ffind --min-depth 2` |
 | `-m, --max-depth <NUM>` | Maximum depth of matched entries (start point is depth 0, like `find -maxdepth`) | `ffind -m 2` |
 | `-H, --hidden` | Include hidden files and directories | `ffind -H` |
-| `--no-ignore` | Do not skip ignored directories or `.gitignore` entries |
+| `--no-ignore` | Do not skip ignored directories or `.gitignore` entries; explicit `--ignore-file` rules still apply |
 | `--no-smart-ignore` | Do not apply the built-in smart ignore list (`node_modules`, `target`, …); `.gitignore` files are still honored | `ffind --no-smart-ignore` |
+| `--ignore-file <PATH>` | Additional gitignore-syntax rules from `PATH` (repeatable), evaluated after the root `.gitignore`; still honored with `--no-ignore` | `ffind --ignore-file .gitignore.extra` |
 | `--one-file-system` | Do not cross filesystem boundaries (`xdev`) | `ffind --one-file-system /` |
 
 ### Output & Formatting
@@ -275,11 +283,11 @@ ffind --lines -e rs --sort lines --limit 5
 
 ### Duplicate Hunting in One Pass
 ```bash
-ffind --hash --json -e png | jq -r '[.size, .crc32, .path] | @tsv' | sort
+ffind --hash --hash-algo sha256 --json -e png | jq -r '[.size, .sha256, .path] | @tsv' | sort
 ```
-Identical files share the same `size` + `crc32` pair; group and compare from there.
+Identical files share the same `size` + `sha256` pair; group and compare from there. SHA-256 output uses a 64-character lowercase hex string in the `sha256` field. The default `--hash` algorithm remains CRC32, which writes `crc32` instead.
 
-**CRC32 is a fast pre-filter, not proof of identity.** It is 32 bits wide, so on large collections collisions are statistically guaranteed (birthday paradox at roughly 2^16 files for a ~50% chance of at least one collision). Never delete files based on `crc32` alone — confirm duplicates with a byte-by-byte comparison or a strong hash such as BLAKE3 or SHA-256 first. Files larger than `--hash-max-size` (default 1 GiB) are skipped and carry no `crc32` field.
+**CRC32 is a fast pre-filter, not proof of identity.** It is 32 bits wide, so on large collections collisions are statistically guaranteed (birthday paradox at roughly 2^16 files for a ~50% chance of at least one collision). Use `--hash-algo sha256` for strong content hashing; files larger than `--hash-max-size` (default 1 GiB) are skipped and carry no hash field.
 
 ### Human-Readable Time Filters
 ```bash

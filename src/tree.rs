@@ -161,6 +161,7 @@ mod tests {
             size: 0,
             lines: None,
             crc32: None,
+            sha256: None,
             mtime_sec: 0,
             mode: 0o644,
             is_exec: false,

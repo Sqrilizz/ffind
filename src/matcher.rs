@@ -147,8 +147,9 @@ enum PatternMatcher {
 
 pub struct Matcher {
     pattern_matcher: PatternMatcher,
-    target_type: Option<EntryType>,
+    target_types: Vec<EntryType>,
     extensions: Vec<Vec<u8>>,
+    full_path: bool,
 }
 
 impl Matcher {
@@ -216,19 +217,32 @@ impl Matcher {
 
         Ok(Self {
             pattern_matcher,
-            target_type: cli.entry_type,
+            target_types: cli.entry_type.clone(),
             extensions,
+            full_path: cli.full_path,
         })
     }
 
+    #[cfg(test)]
     pub fn matches(&self, name_bytes: &[u8], raw_type: RawType) -> Option<i32> {
-        if let Some(target) = self.target_type {
-            let type_matched = matches!(
-                (target, raw_type),
-                (EntryType::File, RawType::File)
-                    | (EntryType::Directory, RawType::Directory)
-                    | (EntryType::Symlink, RawType::Symlink)
-            );
+        self.matches_with_path(name_bytes, name_bytes, raw_type)
+    }
+
+    pub fn matches_with_path(
+        &self,
+        name_bytes: &[u8],
+        path_bytes: &[u8],
+        raw_type: RawType,
+    ) -> Option<i32> {
+        if !self.target_types.is_empty() {
+            let type_matched = self.target_types.iter().any(|target| {
+                matches!(
+                    (target, raw_type),
+                    (EntryType::File, RawType::File)
+                        | (EntryType::Directory, RawType::Directory)
+                        | (EntryType::Symlink, RawType::Symlink)
+                )
+            });
             if !type_matched {
                 return None;
             }
@@ -249,20 +263,26 @@ impl Matcher {
             }
         }
 
+        let subject = if self.full_path {
+            path_bytes
+        } else {
+            name_bytes
+        };
+
         match &self.pattern_matcher {
             PatternMatcher::MatchAll => Some(0),
             PatternMatcher::SubstringCaseSensitive { finder } => {
-                if finder.find(name_bytes).is_some() {
+                if finder.find(subject).is_some() {
                     Some(0)
                 } else {
                     None
                 }
             }
             PatternMatcher::SubstringCaseInsensitive { needle_lower } => {
-                if needle_lower.len() > name_bytes.len() && !has_non_ascii(name_bytes) {
+                if needle_lower.len() > subject.len() && !has_non_ascii(subject) {
                     return None;
                 }
-                let folded = fold_lower(name_bytes);
+                let folded = fold_lower(subject);
                 if memchr::memmem::find(&folded, needle_lower).is_some() {
                     Some(0)
                 } else {
@@ -270,14 +290,14 @@ impl Matcher {
                 }
             }
             PatternMatcher::ExactCaseSensitive { target } => {
-                if name_bytes == target.as_slice() {
+                if subject == target.as_slice() {
                     Some(0)
                 } else {
                     None
                 }
             }
             PatternMatcher::ExactCaseInsensitive { target_lower } => {
-                let folded = fold_lower(name_bytes);
+                let folded = fold_lower(subject);
                 if folded.len() == target_lower.len() && &*folded == target_lower.as_slice() {
                     Some(0)
                 } else {
@@ -289,20 +309,20 @@ impl Matcher {
                 case_sensitive,
             } => {
                 if *case_sensitive {
-                    fuzzy_score_case_sensitive(needle, name_bytes)
-                } else if has_non_ascii(name_bytes) {
-                    let folded = fold_lower(name_bytes);
+                    fuzzy_score_case_sensitive(needle, subject)
+                } else if has_non_ascii(subject) {
+                    let folded = fold_lower(subject);
                     fuzzy_score(needle, &folded)
                 } else {
-                    fuzzy_score(needle, name_bytes)
+                    fuzzy_score(needle, subject)
                 }
             }
             PatternMatcher::Glob(glob) => {
-                let os_str = OsStr::from_bytes(name_bytes);
+                let os_str = OsStr::from_bytes(subject);
                 if glob.is_match(os_str) { Some(0) } else { None }
             }
             PatternMatcher::Regex(regex) => {
-                if regex.is_match(name_bytes) {
+                if regex.is_match(subject) {
                     Some(0)
                 } else {
                     None
@@ -436,8 +456,8 @@ mod tests {
     fn base_cli() -> Cli {
         Cli {
             pattern: None,
-            path: PathBuf::from("."),
-            entry_type: None,
+            path: Some(PathBuf::from(".")),
+            entry_type: Vec::new(),
             extension: Vec::new(),
             contains: None,
             size: None,
@@ -445,6 +465,7 @@ mod tests {
             newer_than: None,
             older_than: None,
             hash: false,
+            hash_algo: None,
             hash_max_size: None,
             owner: Vec::new(),
             empty: false,
@@ -452,6 +473,7 @@ mod tests {
             one_file_system: false,
             no_ignore: false,
             no_smart_ignore: false,
+            ignore_file: Vec::new(),
             color: ColorMode::Never,
             long: false,
             fuzzy: false,
@@ -464,6 +486,7 @@ mod tests {
             glob: false,
             regex: false,
             hidden: false,
+            full_path: false,
             absolute_path: false,
             follow: false,
             json: false,
@@ -738,10 +761,61 @@ mod tests {
     #[test]
     fn test_type_filter() {
         let mut cli = base_cli();
-        cli.entry_type = Some(EntryType::Directory);
+        cli.entry_type = vec![EntryType::Directory];
         let matcher = Matcher::from_cli(&cli).unwrap();
         assert!(matcher.matches(b"src", RawType::Directory).is_some());
         assert!(matcher.matches(b"main.rs", RawType::File).is_none());
+
+        cli.entry_type = vec![EntryType::Directory, EntryType::File];
+        let matcher = Matcher::from_cli(&cli).unwrap();
+        assert!(matcher.matches(b"src", RawType::Directory).is_some());
+        assert!(matcher.matches(b"main.rs", RawType::File).is_some());
+        assert!(matcher.matches(b"link", RawType::Symlink).is_none());
+    }
+
+    #[test]
+    fn test_full_path_matching() {
+        let mut cli = base_cli();
+        cli.pattern = Some("src/deep".into());
+        let matcher = Matcher::from_cli(&cli).unwrap();
+        assert!(
+            matcher
+                .matches_with_path(b"file.rs", b"./src/deep/file.rs", RawType::File)
+                .is_none()
+        );
+        assert!(matcher.matches(b"file.rs", RawType::File).is_none());
+
+        cli.full_path = true;
+        let matcher = Matcher::from_cli(&cli).unwrap();
+        assert!(
+            matcher
+                .matches_with_path(b"file.rs", b"./src/deep/file.rs", RawType::File)
+                .is_some()
+        );
+        assert!(
+            matcher
+                .matches_with_path(b"file.rs", b"./other/file.rs", RawType::File)
+                .is_none()
+        );
+        assert!(
+            matcher
+                .matches_with_path(b"src/deep", b"./src/deep", RawType::Directory)
+                .is_some()
+        );
+
+        cli.glob = true;
+        cli.pattern = Some("*.rs".into());
+        let matcher = Matcher::from_cli(&cli).unwrap();
+        assert!(
+            matcher
+                .matches_with_path(b"file.rs", b"./src/deep/file.rs", RawType::File)
+                .is_some()
+        );
+        assert!(
+            matcher
+                .matches_with_path(b"file.txt", b"./src/deep/file.txt", RawType::File)
+                .is_none()
+        );
     }
 
     #[test]

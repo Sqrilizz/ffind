@@ -1289,3 +1289,156 @@ fn test_long_and_json_conflict() {
     assert!(!success);
     assert!(stderr.contains("--json"));
 }
+
+#[test]
+fn test_full_path_matching() {
+    let dir = TempTestDir::new("full_path");
+    dir.create_file("src/deep/file.rs", b"x");
+    dir.create_file("src/deep/readme.md", b"y");
+    dir.create_file("other/file.rs", b"z");
+
+    let (stdout, _, success) = run_ffind(&["-p", "-t", "f", "src/deep", "."], &dir.path);
+    assert!(success);
+    assert!(stdout.contains("./src/deep/file.rs"), "{stdout}");
+    assert!(stdout.contains("./src/deep/readme.md"), "{stdout}");
+    assert!(!stdout.contains("other/file.rs"), "{stdout}");
+
+    let (stdout_no_path, _, success_no_path) = run_ffind(&["src/deep", "."], &dir.path);
+    assert!(success_no_path);
+    assert!(stdout_no_path.trim().is_empty(), "{stdout_no_path}");
+
+    let (stdout_glob, _, success_glob) =
+        run_ffind(&["-p", "-g", "src/deep/*.rs", "src"], &dir.path);
+    assert!(success_glob);
+    assert!(stdout_glob.contains("src/deep/file.rs"), "{stdout_glob}");
+    assert!(!stdout_glob.contains("src/deep/readme.md"), "{stdout_glob}");
+
+    let (stdout_fuzzy, _, success_fuzzy) =
+        run_ffind(&["-p", "-z", "-t", "f", "srcdp", "."], &dir.path);
+    assert!(success_fuzzy);
+    assert!(
+        stdout_fuzzy.contains("./src/deep/file.rs"),
+        "{stdout_fuzzy}"
+    );
+}
+
+#[test]
+fn test_multiple_type_filters() {
+    let dir = TempTestDir::new("multi_type");
+    dir.create_file("file.txt", b"x");
+    dir.create_dir("sub");
+    symlink("file.txt", dir.path.join("link")).unwrap();
+
+    let (stdout, _, success) = run_ffind(&["-t", "f,d", ""], &dir.path);
+    assert!(success);
+    assert!(stdout.contains("file.txt"), "{stdout}");
+    assert!(stdout.contains("sub"), "{stdout}");
+    assert!(!stdout.contains("link"), "{stdout}");
+
+    let (stdout, _, success) = run_ffind(&["-t", "d", "-t", "l", ""], &dir.path);
+    assert!(success);
+    assert!(stdout.contains("sub"), "{stdout}");
+    assert!(stdout.contains("link"), "{stdout}");
+    assert!(!stdout.contains("file.txt"), "{stdout}");
+}
+
+#[test]
+fn test_ignore_file_rules() {
+    let dir = TempTestDir::new("ignore_file");
+    dir.create_file("keep.txt", b"keep");
+    dir.create_file("skip.log", b"skip");
+    dir.create_file("important.log", b"important");
+    dir.create_file("nested/skip.log", b"nested skip");
+    dir.create_file("rules.ignore", b"*.log\n!important.log\n");
+
+    let (stdout, _, success) = run_ffind(&["--ignore-file", "rules.ignore", ""], &dir.path);
+    assert!(success);
+    assert!(stdout.contains("keep.txt"), "{stdout}");
+    assert!(stdout.contains("important.log"), "{stdout}");
+    assert!(!stdout.contains("skip.log"), "{stdout}");
+    assert!(!stdout.contains("nested/skip.log"), "{stdout}");
+
+    let (stdout_no_ignore, _, success_no_ignore) = run_ffind(
+        &["--no-ignore", "--ignore-file", "rules.ignore", ""],
+        &dir.path,
+    );
+    assert!(success_no_ignore);
+    assert!(
+        stdout_no_ignore.contains("important.log"),
+        "{stdout_no_ignore}"
+    );
+    assert!(
+        !stdout_no_ignore.contains("skip.log"),
+        "explicit --ignore-file must still apply with --no-ignore: {stdout_no_ignore}"
+    );
+
+    let (_, stderr, success_missing) =
+        run_ffind(&["--ignore-file", "missing.ignore", ""], &dir.path);
+    assert!(!success_missing);
+    assert!(stderr.contains("cannot read ignore file"), "{stderr}");
+}
+
+#[test]
+fn test_hash_algorithm_sha256() {
+    let dir = TempTestDir::new("hash_sha256");
+    dir.create_file("a.txt", b"hello\n");
+    dir.create_file("b.txt", b"hello\n");
+    dir.create_file("c.txt", b"world\n");
+
+    let (stdout, _, success) = run_ffind(
+        &["--hash", "--hash-algo", "sha256", "--json", "txt"],
+        &dir.path,
+    );
+    assert!(success);
+    let records: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    let find = |suffix: &str| {
+        records
+            .iter()
+            .find(|r| r["path"].as_str().unwrap().ends_with(suffix))
+            .unwrap()
+            .clone()
+    };
+    let a = find("a.txt");
+    let b = find("b.txt");
+    let c = find("c.txt");
+    assert_eq!(
+        a["sha256"].as_str(),
+        Some("5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")
+    );
+    assert_eq!(a["sha256"], b["sha256"]);
+    assert_ne!(a["sha256"], c["sha256"]);
+    assert!(
+        a.get("crc32").is_none(),
+        "sha256 mode should not emit crc32"
+    );
+
+    let (_, stderr, success_missing) = run_ffind(&["--hash-algo", "sha256", "txt"], &dir.path);
+    assert!(!success_missing);
+    assert!(stderr.contains("--hash-algo"), "{stderr}");
+
+    let (stdout_crc, _, success_crc) = run_ffind(
+        &["--hash", "--hash-algo", "crc32", "--json", "txt"],
+        &dir.path,
+    );
+    assert!(success_crc);
+    let record: serde_json::Value =
+        serde_json::from_str(stdout_crc.lines().next().unwrap()).unwrap();
+    assert!(record.get("crc32").is_some());
+    assert!(record.get("sha256").is_none());
+}
+
+#[test]
+fn test_pattern_with_slash_uses_explicit_path() {
+    let dir = TempTestDir::new("slash_pattern");
+    dir.create_file("src/main.rs", b"x");
+    dir.create_file("other/main.rs", b"y");
+
+    let (stdout, _, success) = run_ffind(&["-p", "src/main", "."], &dir.path);
+    assert!(success);
+    assert!(stdout.contains("./src/main.rs"), "{stdout}");
+    assert!(!stdout.contains("other/main.rs"), "{stdout}");
+}

@@ -38,6 +38,8 @@ struct JsonRecord<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     crc32: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     score: Option<i32>,
 }
 pub fn write_record<W: Write>(
@@ -62,6 +64,9 @@ pub fn write_record<W: Write>(
             lines: record.lines,
             uid: record.uid,
             crc32: record.crc32.map(|h| format!("{h:08x}")),
+            sha256: record
+                .sha256
+                .map(|digest| digest.iter().map(|byte| format!("{byte:02x}")).collect()),
             mtime: record.mtime_sec,
             mode: record.mode,
             is_exec: record.is_exec,
@@ -279,6 +284,7 @@ mod tests {
             size: 4096,
             lines: None,
             crc32: None,
+            sha256: None,
             mtime_sec: 0,
             mode: 0o755,
             is_exec: false,
@@ -291,6 +297,7 @@ mod tests {
             size: 1000,
             lines: Some(10),
             crc32: None,
+            sha256: None,
             mtime_sec: 0,
             mode: 0o644,
             is_exec: false,
@@ -303,6 +310,7 @@ mod tests {
             size: 5000,
             lines: Some(50),
             crc32: None,
+            sha256: None,
             mtime_sec: 0,
             mode: 0o644,
             is_exec: false,
@@ -329,6 +337,7 @@ mod tests {
             size: 1234,
             lines: Some(42),
             crc32: Some(0xdeadbeef),
+            sha256: None,
             mtime_sec: 1700000000,
             mode: 0o100644,
             is_exec: false,
@@ -366,6 +375,7 @@ mod tests {
             size: 1,
             lines: None,
             crc32: None,
+            sha256: None,
             mtime_sec: 0,
             mode: 0o100644,
             is_exec: false,

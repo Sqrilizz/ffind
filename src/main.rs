@@ -86,6 +86,10 @@ fn main() -> Result<()> {
         bail!("--reverse requires --sort (or -z, which implies score sorting)");
     }
 
+    if cli.hash_algo.is_some() && !cli.hash {
+        bail!("--hash-algo requires --hash");
+    }
+
     if let (Some(min), Some(max)) = (cli.min_depth, cli.max_depth)
         && min > max
     {
@@ -130,11 +134,12 @@ fn main() -> Result<()> {
         None
     };
 
+    let root_path = cli.path.clone().unwrap_or_else(|| PathBuf::from("."));
     let root_dev = if cli.one_file_system {
         let meta_res = if cli.follow {
-            std::fs::metadata(&cli.path)
+            std::fs::metadata(&root_path)
         } else {
-            std::fs::symlink_metadata(&cli.path)
+            std::fs::symlink_metadata(&root_path)
         };
         meta_res.ok().map(|m| m.dev())
     } else {
@@ -315,7 +320,7 @@ fn main() -> Result<()> {
             }
             let stdout = io::stdout();
             let mut writer = BufWriter::new(stdout.lock());
-            match tree::print_tree(&records, &cli.path, &colorizer, cli.follow, &mut writer) {
+            match tree::print_tree(&records, &root_path, &colorizer, cli.follow, &mut writer) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {}
                 Err(err) => return Err(err.into()),

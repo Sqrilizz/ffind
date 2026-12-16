@@ -13,7 +13,7 @@ use crossbeam_deque::{Injector, Stealer, Worker};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::sync::Mutex;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, HashAlgorithm};
 use crate::dirent::DirectoryReader;
 use crate::exec::CommandExecutor;
 use crate::io_util::read_retry;
@@ -30,6 +30,7 @@ pub struct MatchRecord {
     pub size: u64,
     pub lines: Option<u64>,
     pub crc32: Option<u32>,
+    pub sha256: Option<[u8; 32]>,
     pub mtime_sec: i64,
     pub mode: u32,
     pub is_exec: bool,
@@ -120,6 +121,7 @@ struct EntryFilters {
     owners: Option<Arc<Vec<u32>>>,
     needs_stat: bool,
     needs_lines: bool,
+    hash_algo: HashAlgorithm,
     hash_max_size: Option<u64>,
     empty: bool,
     follow: bool,
@@ -130,6 +132,7 @@ struct EntryStats {
     size: u64,
     lines: Option<u64>,
     crc32: Option<u32>,
+    sha256: Option<[u8; 32]>,
     mtime_sec: i64,
     mode: u32,
     is_exec: bool,
@@ -151,7 +154,7 @@ impl EntryEvaluator {
         }
     }
 
-    fn hash_file(&mut self, path: &Path) -> Option<u32> {
+    fn hash_file_crc32(&mut self, path: &Path) -> Option<u32> {
         let Ok(mut file) = std::fs::File::open(path) else {
             return None;
         };
@@ -164,6 +167,26 @@ impl EntryEvaluator {
             };
             if n == 0 {
                 return Some(hasher.finalize());
+            }
+            hasher.update(&self.read_buf[..n]);
+        }
+    }
+
+    fn hash_file_sha256(&mut self, path: &Path) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return None;
+        };
+
+        let mut hasher = Sha256::new();
+        loop {
+            let n = match read_retry(&mut file, &mut self.read_buf) {
+                Ok(n) => n,
+                Err(_) => return None,
+            };
+            if n == 0 {
+                return Some(hasher.finalize().into());
             }
             hasher.update(&self.read_buf[..n]);
         }
@@ -289,6 +312,7 @@ impl EntryEvaluator {
 
         let lines = None;
         let crc32 = None;
+        let sha256 = None;
 
         if matches_all {
             Some(EntryStats {
@@ -296,6 +320,7 @@ impl EntryEvaluator {
                 size,
                 lines,
                 crc32,
+                sha256,
                 mtime_sec,
                 mode,
                 is_exec,
@@ -321,7 +346,10 @@ impl EntryEvaluator {
         if let Some(max_size) = self.filters.hash_max_size
             && stats.size <= max_size
         {
-            stats.crc32 = self.hash_file(path);
+            match self.filters.hash_algo {
+                HashAlgorithm::Crc32 => stats.crc32 = self.hash_file_crc32(path),
+                HashAlgorithm::Sha256 => stats.sha256 = self.hash_file_sha256(path),
+            }
         }
     }
 }
@@ -349,6 +377,7 @@ impl MatchSink<'_> {
             size: stats.size,
             lines: stats.lines,
             crc32: stats.crc32,
+            sha256: stats.sha256,
             mtime_sec: stats.mtime_sec,
             mode: stats.mode,
             is_exec: stats.is_exec,
@@ -447,7 +476,10 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
             .unwrap_or(4)
     });
 
-    let root_path = cli.path.clone();
+    let root_path = cli
+        .path
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     let meta = if ctx.follow {
         std::fs::metadata(&root_path)?
     } else {
@@ -483,6 +515,7 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
         owners: ctx.owners.clone(),
         needs_stat: ctx.needs_stat,
         needs_lines: ctx.needs_lines,
+        hash_algo: cli.hash_algo.unwrap_or(HashAlgorithm::Crc32),
         hash_max_size: ctx.hash_max_size,
         empty: ctx.empty,
         follow: ctx.follow,
@@ -507,7 +540,11 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
     let root_name = root_path
         .file_name()
         .unwrap_or_else(|| root_path.as_os_str());
-    let match_score = ctx.matcher.matches(root_name.as_bytes(), raw_type);
+    let match_score = ctx.matcher.matches_with_path(
+        root_name.as_bytes(),
+        root_path.as_os_str().as_bytes(),
+        raw_type,
+    );
 
     if let Some(mut stats) = root_evaluator.evaluate(
         match_score,
@@ -525,20 +562,31 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
         return Ok(());
     }
 
-    let initial_gitignores = if !cli.no_ignore {
-        let mut stack = Vec::new();
+    let mut initial_stack = Vec::new();
+    if !cli.no_ignore {
         let root_gi_file = root_path.join(".gitignore");
         if root_gi_file.is_file() {
             let mut builder = GitignoreBuilder::new(&root_path);
             let _ = builder.add(root_gi_file);
             if let Ok(gi) = builder.build() {
-                stack.push(gi);
+                initial_stack.push(gi);
             }
         }
-        Arc::new(stack)
-    } else {
-        Arc::new(Vec::new())
-    };
+    }
+    for ignore_file in &cli.ignore_file {
+        let mut builder = GitignoreBuilder::new(&root_path);
+        if let Some(err) = builder.add(ignore_file) {
+            return Err(anyhow::anyhow!(
+                "cannot read ignore file '{}': {err}",
+                ignore_file.display()
+            ));
+        }
+        let gi = builder.build().map_err(|err| {
+            anyhow::anyhow!("invalid ignore file '{}': {err}", ignore_file.display())
+        })?;
+        initial_stack.push(gi);
+    }
+    let initial_gitignores = Arc::new(initial_stack);
 
     let initial_ancestors = if ctx.follow {
         Some(Arc::new(AncestorNode {
@@ -695,16 +743,19 @@ pub fn walk(cli: &Cli, ctx: WalkContext, sender: Sender<MatchRecord>) -> Result<
                                 return Ok(());
                             }
 
-                            let match_score = matcher.matches(entry.name, effective_raw_type);
+                            let child_path = task_path.join(OsStr::from_bytes(entry.name));
+                            let match_score = matcher.matches_with_path(
+                                entry.name,
+                                child_path.as_os_str().as_bytes(),
+                                effective_raw_type,
+                            );
                             let entry_matched = match_score.is_some();
 
                             if !entry_matched && !is_directory {
                                 return Ok(());
                             }
 
-                            let child_path = task_path.join(OsStr::from_bytes(entry.name));
-
-                            if !no_ignore && !task.gitignores.is_empty() {
+                            if !task.gitignores.is_empty() {
                                 for gi in task.gitignores.iter().rev() {
                                     match gi.matched_path_or_any_parents(&child_path, is_directory)
                                     {
@@ -898,6 +949,7 @@ mod tests {
             owners: None,
             needs_stat: empty,
             needs_lines,
+            hash_algo: HashAlgorithm::Crc32,
             hash_max_size: None,
             empty,
             follow: false,
