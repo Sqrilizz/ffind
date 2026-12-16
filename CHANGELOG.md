@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions use
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-16
+
+### Added
+
+- A `ffind(1)` man page (`docs/ffind.1`), installed by the AUR package and
+  shipped in release tarballs.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

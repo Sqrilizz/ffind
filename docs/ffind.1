@@ -1,0 +1,216 @@
+.TH FFIND 1 "2026-12-16" "ffind" "User Commands"
+.SH NAME
+ffind \- high-performance multi-threaded file finder for Linux
+.SH SYNOPSIS
+.B ffind
+[\fIOPTION\fR]... [\fIPATTERN\fR] [\fIPATH\fR]
+.SH DESCRIPTION
+.B ffind
+searches directory trees using work-stealing threads, direct
+.BR getdents64 (2)
+directory reads, and lazy
+.BR statx (2)
+metadata queries. It honors root and nested
+.B .gitignore
+files, skips common VCS and build directories by default, and supports
+substring, exact, glob, regex, fuzzy, content, metadata, and hash filters.
+.PP
+A bare positional word is always the pattern. To choose another search root,
+pass \fB.\fR, \fB..\fR, \fB/\fR, or any path containing a slash. With
+.BR \-\-full\-path ,
+pass an explicit path such as \fB.\fR when the pattern contains a slash.
+.SH MATCHING OPTIONS
+.TP
+.BR \-s ", " \-\-case-sensitive
+Use case-sensitive matching for names, patterns, and content.
+.TP
+.BR \-x ", " \-\-exact
+Match the complete entry name.
+.TP
+.BR \-g ", " \-\-glob
+Match using a shell glob pattern.
+.TP
+.BR \-r ", " \-\-regex
+Match using a regular expression.
+.TP
+.BR \-z ", " \-\-fuzzy
+Fuzzy subsequence matching ranked by score. Implies
+.BR "\-\-sort score" .
+.TP
+.BR \-p ", " \-\-full-path
+Match the pattern against the printed path instead of the base name.
+Extension and type filters still use the base name.
+.TP
+.BR \-e ", " \-\-extension =\fIEXT\fR
+Match one or more extensions (comma-separated or repeated), case-insensitively.
+.TP
+.BR \-C ", " \-\-contains =\fITEXT\fR
+Match regular files whose content contains \fITEXT\fR.
+.TP
+.BR \-E ", " \-\-exclude =\fIPATTERN\fR
+Exclude entries whose name contains the case-sensitive substring \fIPATTERN\fR.
+.SH FILTERING
+.TP
+.BR \-t ", " \-\-type =\fITYPE\fR
+Match entry type \fBf\fR (file), \fBd\fR (directory), or \fBl\fR (symlink).
+Repeat the flag or comma-separate types for multiple types.
+.TP
+.BR \-L ", " \-\-follow
+Follow symbolic links to directories with cycle detection.
+.TP
+.BI \-\-size " SIZE"
+Filter by size: \fB+10M\fR larger, \fB-500K\fR smaller, or exact \fB1G\fR.
+Matches regular files only.
+.TP
+.BI \-\-changed " DURATION"
+Filter by modification time using signed ages such as \fB-24h\fR or
+\fB+7d\fR.
+.TP
+.BI \-\-newer-than " AGE|DATE"
+Match entries modified after an age or local date.
+.TP
+.BI \-\-older-than " AGE|DATE"
+Match entries modified before an age or local date.
+.TP
+.BI \-\-owner " USER"
+Match entries owned by one or more comma-separated user names or numeric UIDs.
+.TP
+.BR \-\-empty
+Match zero-length files and empty directories.
+.TP
+.BR \-\-hash
+Compute a content hash of matched files. Requires
+.BR \-\-json .
+.TP
+.BI \-\-hash-algo " ALGO"
+Select the hash algorithm for
+.BR \-\-hash :
+\fBcrc32\fR (default) or \fBsha256\fR.
+.TP
+.BI \-\-hash-max-size " SIZE"
+Skip hashing files larger than \fISIZE\fR (default: 1 GiB).
+.TP
+.BR \-\-one-file-system ", " \-\-xdev
+Do not cross filesystem boundaries.
+.TP
+.BR \-H ", " \-\-hidden
+Include hidden files and directories.
+.TP
+.BR \-\-no-ignore
+Do not use smart ignores or
+.B .gitignore
+files. Explicit
+.BR \-\-ignore-file
+rules still apply.
+.TP
+.BR \-\-no-smart-ignore
+Disable the built-in ignore list while still honoring
+.B .gitignore
+files.
+.TP
+.BI \-\-ignore-file " PATH"
+Read additional gitignore-syntax rules from \fIPATH\fR (repeatable).
+.TP
+.BI \-\-min-depth " NUM"
+Minimum match depth; the start point is depth 0.
+.TP
+.BR \-m ", " \-\-max-depth =\fINUM\fR
+Maximum match depth; the start point is depth 0.
+.TP
+.BR \-a ", " \-\-absolute-path
+Print absolute paths.
+.SH OUTPUT AND EXECUTION
+.TP
+.B \-\-json
+Write one JSON object per match to stdout, including path, type, size, mtime,
+mode, uid, and optional lines, hash, and score fields.
+.TP
+.BR \-l ", " \-\-long
+Long listing with permissions, size, mtime, and colored path.
+.TP
+.B \-\-summary
+Print match statistics to stderr.
+.TP
+.B \-\-lines
+Count lines in matched files and enable
+.BR "\-\-sort lines" .
+.TP
+.BI \-\-sort " CRITERIA"
+Sort by \fBsize\fR, \fBmtime\fR, \fBname\fR, \fBlines\fR, or \fBscore\fR.
+.TP
+.BR \-R ", " \-\-reverse
+Reverse sorting order. Requires
+.BR \-\-sort .
+.TP
+.BI \-\-limit " NUM"
+Stop after \fINUM\fR matches.
+.TP
+.BR \-j ", " \-\-threads =\fINUM\fR
+Use \fINUM\fR worker threads (1-1024).
+.TP
+.BR \-0 ", " \-\-print0
+Delimit results with a NUL byte.
+.TP
+.BR \-\-color =\fIauto\fR|\fIalways\fR|\fInever\fR
+Control colored output. Honors
+.B NO_COLOR
+when set.
+.TP
+.B \-\-tree
+Print matches as a Unicode tree. Disables streaming output.
+.TP
+.BR \-X ", " \-\-exec =\fICMD\fR...
+Execute \fICMD\fR once per match. Placeholders: \fB{}\fR (path),
+\fB{/}\fR (file name), \fB{//}\fR (parent directory), \fB{/.}\fR (file stem).
+.TP
+.BI \-\-exec-batch " CMD" ...
+Execute \fICMD\fR once with all matching paths, splitting large argument lists.
+.TP
+.B \-\-time
+Print elapsed time and match count to stderr.
+.TP
+.BI \-\-generate-completions " SHELL"
+Print shell completions for bash, zsh, fish, and other supported shells.
+.TP
+.BR \-h ", " \-\-help
+Display help and exit.
+.TP
+.BR \-V ", " \-\-version
+Display version information and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Search completed successfully.
+.TP
+.B 1
+Invalid arguments, I/O failure, or a command executed with
+.B \-\-exec
+or
+.B \-\-exec-batch
+failed.
+.SH EXAMPLES
+.TP
+.B ffind -p "src/main" .
+Match against the full printed path.
+.TP
+.B ffind -e rs,toml --sort size --limit 10
+List the ten largest Rust and TOML files.
+.TP
+.B ffind -r "^test_.*\\.rs$" -t f
+Find test files with a regular expression.
+.TP
+.B ffind --hash --hash-algo sha256 --json -e png
+Stream SHA-256 hashes for duplicate hunting.
+.TP
+.B ffind -t f,l --exec-batch ls -l {}
+List files and symlinks in batches.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Disable colored output when set and color mode is \fBauto\fR.
+.SH SEE ALSO
+.BR find (1),
+.BR fd (1),
+.BR fcp (1),
+.BR frm (1),
+.BR fmv (1)
