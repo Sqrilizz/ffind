@@ -1,8 +1,8 @@
 # ffind
 
 [![Crates.io](https://img.shields.io/crates/v/ffind-rs)](https://crates.io/crates/ffind-rs)
-[![CI](https://github.com/Sqrilizz/ffind/actions/workflows/ci.yml/badge.svg)](https://github.com/Sqrilizz/ffind/actions/workflows/ci.yml)
-[![License](https://img.shields.io/crates/l/ffind-rs)](https://github.com/Sqrilizz/ffind)
+[![CI](https://github.com/f-toolbox/ffind/actions/workflows/ci.yml/badge.svg)](https://github.com/f-toolbox/ffind/actions/workflows/ci.yml)
+[![License](https://img.shields.io/crates/l/ffind-rs)](https://github.com/f-toolbox/ffind)
 [![Downloads](https://img.shields.io/crates/d/ffind-rs)](https://crates.io/crates/ffind-rs)
 
 High-performance, multi-threaded file finder for Linux written in Rust.
@@ -56,10 +56,10 @@ hyperfine --warmup 3 'ffind -e h /usr/include' 'fd -e h "" /usr/include' 'find /
 
 ### Prebuilt binaries
 
-Static and dynamically linked builds for x86_64 Linux are attached to every [GitHub Release](https://github.com/Sqrilizz/ffind/releases/latest):
+Static and dynamically linked builds for x86_64 Linux are attached to every [GitHub Release](https://github.com/f-toolbox/ffind/releases/latest):
 
 ```bash
-curl -LO https://github.com/Sqrilizz/ffind/releases/latest/download/ffind-v0.5.0-x86_64-linux-musl.tar.gz
+curl -LO https://github.com/f-toolbox/ffind/releases/latest/download/ffind-v0.5.0-x86_64-linux-musl.tar.gz
 tar -xzf ffind-v0.5.0-x86_64-linux-musl.tar.gz
 install -m 755 ffind-*-x86_64-linux-musl/ffind ~/.local/bin/
 ```
@@ -88,7 +88,7 @@ paru -S ffind-rs-bin    # prebuilt binary from GitHub Releases
 ### Build from source
 
 ```bash
-git clone https://github.com/Sqrilizz/ffind.git
+git clone https://github.com/f-toolbox/ffind.git
 cd ffind
 cargo build --release
 cp target/release/ffind ~/.local/bin/
